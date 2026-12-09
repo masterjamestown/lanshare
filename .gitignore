@@ -1,0 +1,8 @@
+node_modules/
+client/dist/
+server/dist/
+data/
+lanshare.config.json
+*.log
+.DS_Store
+Thumbs.db

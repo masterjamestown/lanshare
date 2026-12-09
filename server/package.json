@@ -1,0 +1,23 @@
+{
+  "name": "@lanshare/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --import tsx --watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test --test-force-exit --test-timeout=120000 --test-concurrency=1 test/*.test.ts"
+  },
+  "dependencies": {
+    "busboy": "^1.6.0",
+    "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "@types/busboy": "^1.5.5",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
