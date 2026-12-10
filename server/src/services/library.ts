@@ -70,7 +70,7 @@ export class Library {
   constructor(private db: DB) {}
 
   getFolder(id: string): FolderView | null {
-    const r = this.db.prepare('SELECT id, parent_id, name, created_at, updated_at FROM folders WHERE id = ?').get(id) as FolderRow | undefined;
+    const r = this.db.prepare('SELECT id, parent_id, name, created_at, updated_at FROM folders WHERE id = ? AND status = 1').get(id) as FolderRow | undefined;
     return r ? toFolderView(r) : null;
   }
 
@@ -82,7 +82,7 @@ export class Library {
   }
 
   allFolders(): FolderView[] {
-    const rows = this.db.prepare('SELECT id, parent_id, name, created_at, updated_at FROM folders ORDER BY name').all() as unknown as FolderRow[];
+    const rows = this.db.prepare('SELECT id, parent_id, name, created_at, updated_at FROM folders WHERE status = 1 ORDER BY name').all() as unknown as FolderRow[];
     return rows.map(toFolderView);
   }
 
@@ -90,9 +90,9 @@ export class Library {
     const rows = this.db
       .prepare(
         `WITH RECURSIVE up(id, parent_id, name, created_at, updated_at, depth) AS (
-           SELECT id, parent_id, name, created_at, updated_at, 0 FROM folders WHERE id = ?
+           SELECT id, parent_id, name, created_at, updated_at, 0 FROM folders WHERE id = ? AND status = 1
            UNION ALL
-           SELECT f.id, f.parent_id, f.name, f.created_at, f.updated_at, up.depth + 1 FROM folders f JOIN up ON f.id = up.parent_id
+           SELECT f.id, f.parent_id, f.name, f.created_at, f.updated_at, up.depth + 1 FROM folders f JOIN up ON f.id = up.parent_id WHERE f.status = 1
          ) SELECT id, parent_id, name, created_at, updated_at FROM up WHERE id <> 'root' ORDER BY depth DESC`,
       )
       .all(id) as unknown as FolderRow[];
@@ -103,8 +103,8 @@ export class Library {
     const rows = this.db
       .prepare(
         `WITH RECURSIVE sub(id) AS (
-           SELECT id FROM folders WHERE id = ?
-           UNION ALL SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id
+           SELECT id FROM folders WHERE id = ? AND status = 1
+           UNION ALL SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id WHERE f.status = 1
          ) SELECT id FROM sub`,
       )
       .all(id) as { id: string }[];
@@ -112,9 +112,9 @@ export class Library {
   }
 
   private nameTaken(folderId: string, name: string, excludeFileId?: string, excludeFolderId?: string): boolean {
-    const f = this.db.prepare('SELECT 1 AS x FROM files WHERE folder_id = ? AND name = ? AND id <> ?').get(folderId, name, excludeFileId ?? '');
+    const f = this.db.prepare('SELECT 1 AS x FROM files WHERE folder_id = ? AND name = ? AND id <> ? AND status = 1').get(folderId, name, excludeFileId ?? '');
     if (f) return true;
-    const d = this.db.prepare('SELECT 1 AS x FROM folders WHERE parent_id = ? AND name = ? AND id <> ?').get(folderId, name, excludeFolderId ?? '');
+    const d = this.db.prepare('SELECT 1 AS x FROM folders WHERE parent_id = ? AND name = ? AND id <> ? AND status = 1').get(folderId, name, excludeFolderId ?? '');
     return !!d;
   }
 
@@ -160,15 +160,16 @@ export class Library {
       this.requireFolder(id);
       const ids = this.descendantFolderIds(id);
       const ph = ids.map(() => '?').join(',');
-      const fileIds = (this.db.prepare(`SELECT id FROM files WHERE folder_id IN (${ph})`).all(...ids) as { id: string }[]).map((r) => r.id);
-      this.db.prepare(`DELETE FROM files WHERE folder_id IN (${ph})`).run(...ids);
-      for (const fid of [...ids].reverse()) this.db.prepare('DELETE FROM folders WHERE id = ?').run(fid);
+      const now = Date.now();
+      const fileIds = (this.db.prepare(`SELECT id FROM files WHERE folder_id IN (${ph}) AND status = 1`).all(...ids) as { id: string }[]).map((r) => r.id);
+      this.db.prepare(`UPDATE files SET status = 0, deleted_at = ?, updated_at = ? WHERE folder_id IN (${ph}) AND status = 1`).run(now, now, ...ids);
+      this.db.prepare(`UPDATE folders SET status = 0, deleted_at = ?, updated_at = ? WHERE id IN (${ph}) AND status = 1`).run(now, now, ...ids);
       return { fileIds, folders: ids.length };
     });
   }
 
   getFile(id: string): FileView | null {
-    const r = this.db.prepare(`SELECT ${FILE_COLS} FROM files WHERE id = ?`).get(id) as FileRow | undefined;
+    const r = this.db.prepare(`SELECT ${FILE_COLS} FROM files WHERE id = ? AND status = 1`).get(id) as FileRow | undefined;
     return r ? toFileView(r) : null;
   }
 
@@ -219,18 +220,19 @@ export class Library {
   deleteFile(id: string): FileView {
     return transaction(this.db, () => {
       const f = this.requireFile(id);
-      this.db.prepare('DELETE FROM files WHERE id = ?').run(id);
+      const now = Date.now();
+      this.db.prepare('UPDATE files SET status = 0, deleted_at = ?, updated_at = ? WHERE id = ? AND status = 1').run(now, now, id);
       return f;
     });
   }
 
   countDownload(id: string) {
-    this.db.prepare('UPDATE files SET download_count = download_count + 1 WHERE id = ?').run(id);
+    this.db.prepare('UPDATE files SET download_count = download_count + 1 WHERE id = ? AND status = 1').run(id);
   }
 
   list(q: ListQuery) {
     const search = q.q.trim();
-    const where: string[] = [];
+    const where: string[] = ['status = 1'];
     const params: (string | number)[] = [];
     if (search) {
       where.push("name LIKE ? ESCAPE '\\'");
@@ -239,7 +241,7 @@ export class Library {
       where.push('folder_id = ?');
       params.push(q.folderId);
     }
-    const folderWhere = search ? "name LIKE ? ESCAPE '\\' AND id <> 'root'" : 'parent_id = ?';
+    const folderWhere = search ? "status = 1 AND name LIKE ? ESCAPE '\\' AND id <> 'root'" : 'status = 1 AND parent_id = ?';
     const folderParams = [search ? `%${likeEscape(search)}%` : q.folderId];
 
     if (q.category && q.category !== 'all') {
@@ -271,9 +273,9 @@ export class Library {
   }
 
   stats() {
-    const totals = this.db.prepare('SELECT COUNT(*) AS files, COALESCE(SUM(size),0) AS bytes FROM files').get() as { files: number; bytes: number };
-    const folders = (this.db.prepare("SELECT COUNT(*) AS n FROM folders WHERE id <> 'root'").get() as { n: number }).n;
-    const byExt = this.db.prepare('SELECT ext, COUNT(*) AS n, SUM(size) AS bytes FROM files GROUP BY ext').all() as { ext: string; n: number; bytes: number }[];
+    const totals = this.db.prepare('SELECT COUNT(*) AS files, COALESCE(SUM(size),0) AS bytes FROM files WHERE status = 1').get() as { files: number; bytes: number };
+    const folders = (this.db.prepare("SELECT COUNT(*) AS n FROM folders WHERE id <> 'root' AND status = 1").get() as { n: number }).n;
+    const byExt = this.db.prepare('SELECT ext, COUNT(*) AS n, SUM(size) AS bytes FROM files WHERE status = 1 GROUP BY ext').all() as { ext: string; n: number; bytes: number }[];
     const byCategory: Record<string, { count: number; bytes: number }> = {};
     for (const r of byExt) {
       const c = infoFor(r.ext).category;
@@ -285,6 +287,6 @@ export class Library {
   }
 
   recentFiles(limit: number): FileView[] {
-    return (this.db.prepare(`SELECT ${FILE_COLS} FROM files ORDER BY created_at DESC LIMIT ?`).all(limit) as unknown as FileRow[]).map(toFileView);
+    return (this.db.prepare(`SELECT ${FILE_COLS} FROM files WHERE status = 1 ORDER BY created_at DESC LIMIT ?`).all(limit) as unknown as FileRow[]).map(toFileView);
   }
 }

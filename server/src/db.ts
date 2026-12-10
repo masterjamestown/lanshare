@@ -89,6 +89,20 @@ const MIGRATIONS: string[] = [
     ip TEXT
   );
   `,
+  `
+  ALTER TABLE folders ADD COLUMN status INTEGER NOT NULL DEFAULT 1 CHECK (status IN (0, 1));
+  ALTER TABLE folders ADD COLUMN deleted_at INTEGER;
+  ALTER TABLE files ADD COLUMN status INTEGER NOT NULL DEFAULT 1 CHECK (status IN (0, 1));
+  ALTER TABLE files ADD COLUMN deleted_at INTEGER;
+
+  DROP INDEX ux_folders_parent_name;
+  CREATE UNIQUE INDEX ux_folders_parent_name ON folders(parent_id, name) WHERE parent_id IS NOT NULL AND status = 1;
+  CREATE INDEX ix_folders_status ON folders(status);
+
+  DROP INDEX ux_files_folder_name;
+  CREATE UNIQUE INDEX ux_files_folder_name ON files(folder_id, name) WHERE status = 1;
+  CREATE INDEX ix_files_status ON files(status);
+  `,
 ];
 
 export function openDatabase(dataDir: string): DB {

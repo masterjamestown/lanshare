@@ -52,24 +52,26 @@ LANSHARE uses a single-server, centralized-repository architecture hosted on **L
 
 ## 3. Database Schema (`data/lanshare.db`)
 
-Managed automatically by `server/src/db.ts` (`PRAGMA user_version = 1`):
+Managed automatically by `server/src/db.ts` (`PRAGMA user_version = 2`):
 
 ### `folders`
 | Column | Type | Notes |
 | --- | --- | --- |
 | `id` | `TEXT PRIMARY KEY` | `'root'` or UUID v4 |
 | `parent_id` | `TEXT REFERENCES folders(id)` | `NULL` only for `'root'` |
-| `name` | `TEXT NOT NULL COLLATE NOCASE` | Unique per `parent_id` (`ux_folders_parent_name`) |
+| `name` | `TEXT NOT NULL COLLATE NOCASE` | Unique per `parent_id` among active rows (`ux_folders_parent_name` where `status = 1`) |
 | `created_at` | `INTEGER NOT NULL` | Epoch ms |
 | `updated_at` | `INTEGER NOT NULL` | Epoch ms |
 | `created_by` | `TEXT` | Device label |
+| `status` | `INTEGER NOT NULL DEFAULT 1` | `1` = active, `0` = soft-deleted |
+| `deleted_at` | `INTEGER` | Epoch ms when soft-deleted (`NULL` while active) |
 
 ### `files`
 | Column | Type | Notes |
 | --- | --- | --- |
 | `id` | `TEXT PRIMARY KEY` | UUID v4 (matches blob filename in `data/files/`) |
 | `folder_id` | `TEXT NOT NULL REFERENCES folders(id)` | Parent folder ID |
-| `name` | `TEXT NOT NULL COLLATE NOCASE` | Unique per `folder_id` (`ux_files_folder_name`) |
+| `name` | `TEXT NOT NULL COLLATE NOCASE` | Unique per `folder_id` among active rows (`ux_files_folder_name` where `status = 1`) |
 | `ext` | `TEXT NOT NULL` | Lowercase extension without dot |
 | `mime` | `TEXT NOT NULL` | Server-assigned MIME type |
 | `size` | `INTEGER NOT NULL` | Exact byte length |
@@ -78,6 +80,8 @@ Managed automatically by `server/src/db.ts` (`PRAGMA user_version = 1`):
 | `uploaded_by` | `TEXT` | Client device label |
 | `uploaded_by_ip` | `TEXT` | Client IPv4 address |
 | `download_count` | `INTEGER NOT NULL DEFAULT 0` | Completed download count |
+| `status` | `INTEGER NOT NULL DEFAULT 1` | `1` = active, `0` = soft-deleted |
+| `deleted_at` | `INTEGER` | Epoch ms when soft-deleted (`NULL` while active) |
 
 ### `transfers`
 | Column | Type | Notes |

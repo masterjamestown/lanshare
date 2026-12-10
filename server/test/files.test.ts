@@ -177,18 +177,30 @@ describe('file management', () => {
     assert.equal(percent.total, 0, 'LIKE wildcards in the query are escaped');
   });
 
-  test('delete requires confirmation and removes data from disk', async () => {
+  test('delete requires confirmation, soft-deletes in database (status 1 -> 0), and allows re-uploading same name', async () => {
     const up = await api.upload([{ name: 'gone.txt', data: 'bye' }]);
     const id = up.body.files[0].id;
+    const activeRow = srv.running.ctx.db.prepare('SELECT status, deleted_at FROM files WHERE id = ?').get(id) as { status: number; deleted_at: number | null };
+    assert.equal(activeRow.status, 1);
+    assert.equal(activeRow.deleted_at, null);
     assert.equal((await api.del(`/api/files/${id}`)).status, 400);
     assert.ok(fs.existsSync(path.join(srv.dataDir, 'files', id)));
     assert.equal((await api.del(`/api/files/${id}?confirm=true`)).status, 200);
     assert.equal(fs.existsSync(path.join(srv.dataDir, 'files', id)), false);
     assert.equal((await api.get(`/api/files/${id}`)).status, 404);
     assert.equal((await api.raw(`/api/files/${id}/download`)).status, 404);
+    // Row remains in SQLite with status = 0 and deleted_at set
+    const deletedRow = srv.running.ctx.db.prepare('SELECT status, deleted_at FROM files WHERE id = ?').get(id) as { status: number; deleted_at: number | null };
+    assert.equal(deletedRow.status, 0);
+    assert.ok(typeof deletedRow.deleted_at === 'number' && deletedRow.deleted_at > 0);
+    // Uploading a new file with the same name succeeds without suffix collision
+    const again = await api.upload([{ name: 'gone.txt', data: 'back' }]);
+    assert.equal(again.status, 201);
+    assert.equal(again.body.files[0].name, 'gone.txt');
+    await api.del(`/api/files/${again.body.files[0].id}?confirm=true`);
   });
 
-  test('folder delete is recursive and cleans every blob', async () => {
+  test('folder delete is recursive, soft-deletes rows (status = 0), and cleans every blob', async () => {
     const top = (await api.post('/api/folders', { parentId: 'root', name: 'Doomed' })).body.folder;
     const sub = (await api.post('/api/folders', { parentId: top.id, name: 'Deeper' })).body.folder;
     const u1 = await api.upload([{ name: 'one.txt', data: '1' }], top.id);
@@ -197,7 +209,19 @@ describe('file management', () => {
     const r = await api.del(`/api/folders/${top.id}?confirm=true`);
     assert.equal(r.body.deletedFiles, 2);
     assert.equal(r.body.deletedFolders, 2);
-    for (const u of [u1, u2]) assert.equal(fs.existsSync(path.join(srv.dataDir, 'files', u.body.files[0].id)), false);
+    for (const u of [u1, u2]) {
+      assert.equal(fs.existsSync(path.join(srv.dataDir, 'files', u.body.files[0].id)), false);
+      const row = srv.running.ctx.db.prepare('SELECT status, deleted_at FROM files WHERE id = ?').get(u.body.files[0].id) as { status: number; deleted_at: number | null };
+      assert.equal(row.status, 0);
+      assert.ok(row.deleted_at);
+    }
+    const fRow = srv.running.ctx.db.prepare('SELECT status, deleted_at FROM folders WHERE id = ?').get(top.id) as { status: number; deleted_at: number | null };
+    assert.equal(fRow.status, 0);
+    assert.ok(fRow.deleted_at);
+    // Re-creating a folder with the same name succeeds
+    const recreated = await api.post('/api/folders', { parentId: 'root', name: 'Doomed' });
+    assert.equal(recreated.status, 201);
+    await api.del(`/api/folders/${recreated.body.folder.id}?confirm=true`);
     assert.equal((await api.del('/api/folders/root?confirm=true')).status, 400);
   });
 
